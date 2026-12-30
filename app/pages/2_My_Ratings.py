@@ -1,225 +1,172 @@
 """
-My Ratings page (app/pages/2_My_Ratings.py).
-Interactive rating management and analytics dashboard with inline edit and delete capabilities.
+app/pages/2_My_Ratings.py — Film Diary
+Neon-forest Gen Z redesign: taste stats KPI tiles (lime/pink/lavender/mint),
+diary list with film thumbnails, quick edit slider, and remove actions.
 """
 
 import sys
 from pathlib import Path
+from collections import Counter
+
 import streamlit as st
 import pandas as pd
-import altair as alt
 
-# Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src import config, db
-from app.utils import (
-    init_session,
-    render_sidebar,
-    apply_custom_styles,
-    render_genre_badges,
-    require_auth
+from src import db
+from app.styles import load_css
+from app.utils import init_session, render_sidebar, require_auth, get_cached_movies
+from app.components import render_page_title, render_kpi_card, genre_pills, stars
+
+st.set_page_config(page_title="Film Diary · FlixJournal", page_icon="★", layout="wide", initial_sidebar_state="expanded")
+load_css()
+init_session()
+render_sidebar()
+user = require_auth()
+
+st.markdown(
+    render_page_title("Film Diary", "Your personal rating archive & taste history."),
+    unsafe_allow_html=True,
 )
 
-st.set_page_config(page_title="My Ratings · MovieRecSys", page_icon="⭐", layout="wide")
-init_session()
-apply_custom_styles()
-render_sidebar()
-
-user = require_auth()
-user_id = user["user_id"]
-username = user["username"]
-
-st.title("⭐ My Rating History & Taste Profile")
-st.caption(f"Manage ratings and explore taste statistics for **{username}**.")
-
-ratings_df = db.get_user_ratings(user_id)
+# ── Load ───────────────────────────────────────────────────────────────────────
+ratings_df = db.get_user_ratings(user["user_id"])
 
 if ratings_df.empty:
     st.markdown(
-        """
-        <div class="hero-banner" style="text-align: center; padding: 40px 20px;">
-            <span style="font-size: 3rem;">🍿</span>
-            <h3 style="margin-top: 10px; color: #f8fafc;">No Ratings Yet!</h3>
-            <p style="color: #94a3b8; max-width: 500px; margin: 0 auto 20px auto;">
-                You haven't rated any movies yet. Explore the movie catalog to rate your favorites or complete onboarding.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True
+        '<div class="mrs-card" style="text-align:center;padding:52px 24px;margin-top:24px;">'
+        '<div style="font-size:2.8rem;margin-bottom:12px;">🎬</div>'
+        '<div style="font-family:var(--font-display);font-size:1.4rem;font-weight:700;color:var(--text);margin-bottom:8px;">No films in your diary yet!</div>'
+        '<div style="font-size:0.9rem;color:var(--text-muted);">Head over to <b>Browse</b> to start rating movies and unlock recommendations.</div>'
+        '</div>',
+        unsafe_allow_html=True,
     )
-    col_cta, _ = st.columns([1, 2])
-    with col_cta:
-        st.page_link("pages/1_Browse.py", label="Explore Catalog & Start Rating 🔍", use_container_width=True)
+    st.stop()
 
-else:
-    # Analytics Overview
-    total_rated = len(ratings_df)
-    mean_rating = round(float(ratings_df["rating"].mean()), 2)
-    top_movie = ratings_df.sort_values(by="rating", ascending=False).iloc[0]["title"]
+movies_df = get_cached_movies()
+extra_cols = [c for c in ["poster_url", "avg_rating", "rating_count"] if c in movies_df.columns]
+merged = (
+    ratings_df
+    .merge(movies_df[["movie_id"] + extra_cols], on="movie_id", how="left")
+    .sort_values("rating_id", ascending=False)
+    .reset_index(drop=True)
+)
 
-    # Calculate top genre
-    all_user_genres = []
-    for g_str in ratings_df["genres"].dropna():
-        all_user_genres.extend([g.strip() for g in g_str.split("|") if g.strip() != "Unknown"])
-    top_genre = pd.Series(all_user_genres).value_counts().index[0] if all_user_genres else "General"
+# Defensive check against column collisions
+if "genres" not in merged.columns:
+    merged["genres"] = merged.get("genres_x", merged.get("genres_y", ""))
+if "title" not in merged.columns:
+    merged["title"] = merged.get("title_x", merged.get("title_y", "Unknown"))
+if "release_year" not in merged.columns:
+    merged["release_year"] = merged.get("release_year_x", merged.get("release_year_y", 0))
 
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.markdown(
-            f"""
-            <div class="stat-card">
-                <div class="stat-val" style="color: #60a5fa;">{total_rated}</div>
-                <div class="stat-label">Titles Rated</div>
-            </div>
-            """,
-            unsafe_allow_html=True
+# ── Taste stats ────────────────────────────────────────────────────────────────
+n_rated = len(merged)
+avg_r = round(float(merged["rating"].mean()), 2)
+loved = len(merged[merged["rating"] >= 4.0])
+gc = Counter(
+    g.strip()
+    for row in merged["genres"].dropna()
+    for g in row.split("|")
+    if g.strip() and g.strip() not in ("Unknown", "unknown")
+)
+top_genre = gc.most_common(1)[0][0] if gc else "—"
+
+c1, c2, c3, c4 = st.columns(4)
+with c1:
+    st.markdown(render_kpi_card("Films Rated", str(n_rated), accent="var(--lime)"), unsafe_allow_html=True)
+with c2:
+    st.markdown(render_kpi_card("Avg Rating", f"{avg_r:.1f}★", accent="var(--mint)"), unsafe_allow_html=True)
+with c3:
+    st.markdown(render_kpi_card("Loved (≥ 4★)", str(loved), accent="var(--pink)"), unsafe_allow_html=True)
+with c4:
+    st.markdown(render_kpi_card("Top Genre", top_genre, accent="var(--lavender)"), unsafe_allow_html=True)
+
+st.markdown("<br>", unsafe_allow_html=True)
+
+# ── Filters ───────────────────────────────────────────────────────────────────
+ff1, ff2, ff3 = st.columns([3, 2, 2])
+with ff1:
+    search_my = st.text_input("Search", placeholder="Filter diary by title...", label_visibility="collapsed")
+with ff2:
+    all_genres = sorted({g.strip() for r in merged["genres"].dropna() for g in r.split("|") if g.strip() and g.strip() != "Unknown"})
+    genre_my = st.selectbox("Genre", ["All Genres"] + all_genres, label_visibility="collapsed")
+with ff3:
+    min_score = st.select_slider("Min", [0.0,0.5,1.0,1.5,2.0,2.5,3.0,3.5,4.0,4.5,5.0], value=0.0, label_visibility="collapsed")
+
+view_df = merged.copy()
+if search_my:
+    view_df = view_df[view_df["title"].str.contains(search_my, case=False, na=False)]
+if genre_my != "All Genres":
+    view_df = view_df[view_df["genres"].str.contains(genre_my, case=False, na=False)]
+view_df = view_df[view_df["rating"] >= min_score].reset_index(drop=True)
+
+st.markdown(
+    f'<p style="font-family:var(--font-mono);font-size:0.75rem;color:var(--text-muted);margin-bottom:14px;">'
+    f'{len(view_df)} DIARY ENTRIES</p>',
+    unsafe_allow_html=True,
+)
+
+# ── Diary list ─────────────────────────────────────────────────────────────────
+for _, row in view_df.iterrows():
+    mid   = int(row["movie_id"])
+    title = str(row.get("title", "Unknown"))
+    genres_str = str(row.get("genres", ""))
+    year  = int(row.get("release_year", 0))
+    my_r  = float(row["rating"])
+    rid   = int(row["rating_id"])
+
+    pills = genre_pills(genres_str)
+    raw_purl = row.get("poster_url")
+    p_url = str(raw_purl).strip() if (pd.notna(raw_purl) and str(raw_purl).strip() and str(raw_purl).strip() != "nan") else None
+
+    if p_url:
+        thumb_html = (
+            f'<div class="mrs-rec-thumb" style="width:48px;height:70px;">'
+            f'<img src="{p_url}" alt="{title}" loading="lazy" referrerpolicy="no-referrer" '
+            f'onerror="this.remove();" /></div>'
         )
-    with c2:
-        st.markdown(
-            f"""
-            <div class="stat-card">
-                <div class="stat-val" style="color: #facc15;">{mean_rating} ★</div>
-                <div class="stat-label">Mean Rating</div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-    with c3:
-        st.markdown(
-            f"""
-            <div class="stat-card">
-                <div class="stat-val" style="color: #ec4899;">{top_genre}</div>
-                <div class="stat-label">Favorite Genre</div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-    with c4:
-        st.markdown(
-            f"""
-            <div class="stat-card">
-                <div class="stat-val" style="color: #34d399; font-size: 1.15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                    {top_movie}
-                </div>
-                <div class="stat-label">Top Rated Pick</div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    # Rating distribution visualization
-    with st.expander("📊 Taste Analytics & Rating Spread", expanded=True):
-        col_chart, col_genre_chart = st.columns([1, 1])
-
-        with col_chart:
-            st.markdown("##### Rating Score Distribution")
-            rating_counts = ratings_df["rating"].value_counts().reset_index()
-            rating_counts.columns = ["Rating", "Count"]
-            rating_counts["Rating_Str"] = rating_counts["Rating"].astype(str) + " ★"
-
-            bar_chart = alt.Chart(rating_counts).mark_bar(
-                cornerRadiusTopLeft=6,
-                cornerRadiusTopRight=6,
-                color="#6366f1"
-            ).encode(
-                x=alt.X("Rating_Str:N", sort=["1.0 ★", "2.0 ★", "3.0 ★", "4.0 ★", "5.0 ★"], title="Score Given"),
-                y=alt.Y("Count:Q", title="Number of Titles"),
-                tooltip=["Rating_Str", "Count"]
-            ).properties(height=220)
-            st.altair_chart(bar_chart, use_container_width=True)
-
-        with col_genre_chart:
-            st.markdown("##### Most Frequently Rated Genres")
-            if all_user_genres:
-                genre_df = pd.Series(all_user_genres).value_counts().head(6).reset_index()
-                genre_df.columns = ["Genre", "Count"]
-                genre_chart = alt.Chart(genre_df).mark_bar(
-                    cornerRadiusTopLeft=6,
-                    cornerRadiusTopRight=6,
-                    color="#f43f5e"
-                ).encode(
-                    x=alt.X("Count:Q", title="Movies in Genre"),
-                    y=alt.Y("Genre:N", sort="-x", title=""),
-                    tooltip=["Genre", "Count"]
-                ).properties(height=220)
-                st.altair_chart(genre_chart, use_container_width=True)
-
-    st.markdown("---")
-
-    # Filter and search tools
-    st.subheader("🎬 Your Rated Movies")
-    f_col1, f_col2 = st.columns([2, 1.5])
-    with f_col1:
-        search_filter = st.text_input("Filter by movie title:", placeholder="Search your rated movies...").strip().lower()
-    with f_col2:
-        score_filter = st.selectbox(
-            "Filter by Score:",
-            options=["All Ratings", "5.0 ★ Only", "4.0 ★ & Above", "3.0 ★ & Below"],
-            index=0
+    else:
+        thumb_html = (
+            f'<div class="mrs-rec-thumb" style="width:48px;height:70px;display:flex;align-items:center;justify-content:center;background:rgba(182,255,59,0.08);">'
+            f'<span style="font-size:1.2rem;opacity:0.4;">🎬</span></div>'
         )
 
-    displayed_df = ratings_df.copy()
-    if search_filter:
-        displayed_df = displayed_df[displayed_df["title"].str.lower().str.contains(search_filter)]
-    if score_filter == "5.0 ★ Only":
-        displayed_df = displayed_df[displayed_df["rating"] == 5.0]
-    elif score_filter == "4.0 ★ & Above":
-        displayed_df = displayed_df[displayed_df["rating"] >= 4.0]
-    elif score_filter == "3.0 ★ & Below":
-        displayed_df = displayed_df[displayed_df["rating"] <= 3.0]
+    st.markdown(
+        f'<div class="mrs-card" style="padding:16px 20px;margin-bottom:8px;">'
+        f'<div style="display:flex;align-items:center;gap:16px;">'
+        f'{thumb_html}'
+        f'<div style="flex:1;min-width:0;">'
+        f'<div style="font-family:var(--font-display);font-weight:700;font-size:1.05rem;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{title}</div>'
+        f'<div style="font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);margin:3px 0;">{year if year else ""}</div>'
+        f'<div style="margin-top:4px;">{pills}</div>'
+        f'</div>'
+        f'<div style="flex-shrink:0;text-align:center;min-width:70px;">'
+        f'<div style="font-size:1.05rem;color:var(--lime);">{stars(my_r)}</div>'
+        f'<div style="font-family:var(--font-display);font-size:1.1rem;color:var(--lime);font-weight:800;">{my_r:.1f}</div>'
+        f'</div>'
+        f'</div></div>',
+        unsafe_allow_html=True,
+    )
 
-    st.caption(f"Showing **{len(displayed_df)}** of **{total_rated}** total ratings.")
-
-    for idx, row in displayed_df.iterrows():
-        mid = int(row["movie_id"])
-        title = row["title"]
-        genres = row["genres"]
-        year = int(row["release_year"])
-        curr_rating = float(row["rating"])
-        time_str = str(row["timestamp"])[:10]
-
-        with st.container():
-            col_info, col_edit, col_del = st.columns([6, 3, 1])
-
-            with col_info:
-                st.markdown(
-                    f"""
-                    <div style="display: flex; align-items: baseline; gap: 10px;">
-                        <h4 style="margin: 0; color: #f8fafc;">{title}</h4>
-                        <span style="color: #94a3b8; font-size: 0.85rem;">({year})</span>
-                    </div>
-                    <div style="margin: 4px 0 8px 0;">{render_genre_badges(genres)}</div>
-                    <p style="margin: 0; color: #94a3b8; font-size: 0.8rem;">Rated on: <code>{time_str}</code></p>
-                    """,
-                    unsafe_allow_html=True
-                )
-
-            with col_edit:
-                c_slider, c_btn = st.columns([2, 1])
-                with c_slider:
-                    new_val = st.select_slider(
-                        f"Edit rating for {mid}",
-                        options=[1.0, 2.0, 3.0, 4.0, 5.0],
-                        value=curr_rating,
-                        format_func=lambda x: f"★ {int(x)}" if x.is_integer() else f"★ {x}",
-                        key=f"edit_slider_{mid}",
-                        label_visibility="collapsed"
-                    )
-                with c_btn:
-                    if st.button("Update", key=f"upd_btn_{mid}", use_container_width=True):
-                        db.upsert_rating(user_id, mid, new_val)
-                        st.toast(f"Updated '{title}' to {new_val} ★", icon="✅")
-                        st.rerun()
-
-            with col_del:
-                if st.button("🗑️", key=f"del_btn_{mid}", help=f"Delete rating for {title}", use_container_width=True):
-                    db.delete_rating(user_id, mid)
-                    st.toast(f"Removed rating for '{title}'", icon="🗑️")
-                    st.rerun()
-
-            st.markdown("<hr style='margin: 10px 0; border-color: rgba(255,255,255,0.06);'>", unsafe_allow_html=True)
+    # Edit / delete controls
+    ec1, ec2, ec3 = st.columns([3, 1.2, 1])
+    with ec2:
+        new_r = st.select_slider(
+            "Edit rating",
+            options=[0.5,1.0,1.5,2.0,2.5,3.0,3.5,4.0,4.5,5.0],
+            value=my_r,
+            key=f"ed_{rid}",
+            label_visibility="collapsed",
+        )
+        if new_r != my_r:
+            db.upsert_rating(user["user_id"], mid, new_r)
+            st.toast(f"Updated to {new_r}★", icon="✨")
+            st.rerun()
+    with ec3:
+        if st.button("Remove", key=f"rm_{rid}", use_container_width=True):
+            db.delete_rating(user["user_id"], mid)
+            st.toast(f"Removed '{title}'", icon="🗑️")
+            st.rerun()

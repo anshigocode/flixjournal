@@ -45,7 +45,7 @@ def generate_notebooks(project_root: Path):
 
     # 1. 01_eda.ipynb
     eda_cells = [
-        markdown_cell("""# 01. Exploratory Data Analysis (EDA) - MovieLens 100K
+        markdown_cell("""# 01. Exploratory Data Analysis (EDA) - MovieLens 100K 
 This notebook explores the MovieLens 100K dataset, analyzing rating distributions, dataset sparsity, user engagement, movie popularity, and genre prevalence."""),
         code_cell("""import sys
 from pathlib import Path

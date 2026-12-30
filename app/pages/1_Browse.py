@@ -1,179 +1,143 @@
 """
-Browse Movies page (app/pages/1_Browse.py).
-Interactive movie catalog featuring quick genre pills, sorting options,
-cinematic cards, and instant rate-in-place widgets persisting to SQLite.
+app/pages/1_Browse.py — Browse & Search Films
+Neon-forest Gen Z redesign: expressive filter bar, neon lime hover cards,
+real-time star rating feedback, pagination controls.
 """
 
 import sys
 from pathlib import Path
+
 import streamlit as st
 import pandas as pd
 
-# Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src import config, db
-from src.data_prep import GENRE_NAMES
-from app.utils import (
-    init_session,
-    render_sidebar,
-    apply_custom_styles,
-    render_genre_badges,
-    get_cached_movies
+from src import db
+from app.styles import load_css
+from app.utils import init_session, render_sidebar, require_auth, get_cached_movies
+from app.components import render_movie_card, render_page_title, render_sticker
+
+st.set_page_config(page_title="Browse · FlixJournal", page_icon="🎬", layout="wide", initial_sidebar_state="expanded")
+load_css()
+init_session()
+render_sidebar()
+user = require_auth()
+
+# ── Load data ─────────────────────────────────────────────────────────────────
+movies_df = get_cached_movies()
+
+# ── Header ────────────────────────────────────────────────────────────────────
+st.markdown(
+    render_page_title("Browse Catalogue", f"Filter, explore, and rate from {len(movies_df):,} verified films through 2026."),
+    unsafe_allow_html=True,
 )
 
-st.set_page_config(page_title="Browse Movies · MovieRecSys", page_icon="🔍", layout="wide")
-init_session()
-apply_custom_styles()
-render_sidebar()
+user_rated_map: dict[int, float] = {}
+if user:
+    ur = db.get_user_ratings(user["user_id"])
+    if not ur.empty:
+        user_rated_map = dict(zip(ur["movie_id"].astype(int), ur["rating"].astype(float)))
 
-st.title("🔍 Explore Movie Catalog")
-st.caption("Browse 1,600+ classic movies, filter by genre or era, and rate movies to refine your recommendations.")
+# ── Filters ───────────────────────────────────────────────────────────────────
+fc1, fc2, fc3, fc4 = st.columns([3, 2, 2, 2])
+with fc1:
+    search_q = st.text_input("Search", placeholder="Search titles...", label_visibility="collapsed")
+with fc2:
+    all_genres = sorted({g.strip() for gs in movies_df["genres"].dropna() for g in gs.split("|") if g.strip() and g.strip() != "Unknown"})
+    genre_filter = st.selectbox("Genre", ["All Genres"] + all_genres, label_visibility="collapsed")
+with fc3:
+    years = sorted(movies_df["release_year"].dropna().astype(int).unique())
+    year_min, year_max = (int(min(years)), int(max(years))) if years else (1920, 2024)
+    year_from, year_to = st.select_slider(
+        "Year",
+        options=list(range(year_min, year_max + 1)),
+        value=(year_min, year_max),
+        label_visibility="collapsed",
+    )
+with fc4:
+    sort_by = st.selectbox("Sort", ["Most Rated", "Top Rated", "Newest", "Oldest", "A–Z"], label_visibility="collapsed")
 
-user = st.session_state.get("user")
-user_id = user["user_id"] if user else None
+st.markdown('<hr/>', unsafe_allow_html=True)
 
-# User ratings map for instant state reflection
-user_ratings_map = {}
-if user_id:
-    user_ratings_df = db.get_user_ratings(user_id)
-    if not user_ratings_df.empty:
-        user_ratings_map = dict(zip(user_ratings_df["movie_id"], user_ratings_df["rating"]))
+# ── Apply filters ─────────────────────────────────────────────────────────────
+df = movies_df.copy()
+if search_q:
+    df = df[df["title"].str.contains(search_q, case=False, na=False)]
+if genre_filter != "All Genres":
+    df = df[df["genres"].str.contains(genre_filter, case=False, na=False)]
+df = df[(df["release_year"] >= year_from) & (df["release_year"] <= year_to)]
 
-# Filter & Search Deck
-with st.container():
-    c_search, c_genre, c_year, c_sort = st.columns([2, 1.2, 1.4, 1.4])
-    
-    with c_search:
-        search_query = st.text_input("🔍 Search by Title:", placeholder="e.g. Star Wars, Toy Story, Pulp Fiction...").strip()
-        
-    with c_genre:
-        all_genres = ["All"] + [g for g in GENRE_NAMES if g != "unknown"]
-        selected_genre = st.selectbox("🏷️ Genre Filter:", all_genres, index=0)
-        
-    with c_year:
-        year_bounds = st.slider("📅 Release Era:", min_value=1920, max_value=1998, value=(1920, 1998))
-        
-    with c_sort:
-        sort_by = st.selectbox(
-            "⚡ Sort By:",
-            options=["Most Popular", "Highest Rated", "Newest", "Oldest", "Title (A-Z)"],
-            index=0
-        )
+sort_map = {
+    "Most Rated": ("rating_count", False),
+    "Top Rated":  ("avg_rating", False),
+    "Newest":     ("release_year", False),
+    "Oldest":     ("release_year", True),
+    "A–Z":        ("title", True),
+}
+sc, sa = sort_map[sort_by]
+df = df.sort_values(sc, ascending=sa).reset_index(drop=True)
 
-# Pagination setup
-PAGE_SIZE = 12
-if "browse_page_idx" not in st.session_state:
-    st.session_state["browse_page_idx"] = 0
+# ── Pagination ────────────────────────────────────────────────────────────────
+PAGE_SIZE = 24
+total = len(df)
+n_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
 
-# Fetch catalog data
-all_movies = get_cached_movies()
+if "browse_page" not in st.session_state:
+    st.session_state["browse_page"] = 0
+filter_key = f"{search_q}|{genre_filter}|{year_from}|{year_to}|{sort_by}"
+if st.session_state.get("_bf_key") != filter_key:
+    st.session_state["browse_page"] = 0
+    st.session_state["_bf_key"] = filter_key
 
-# Filter by title
-filtered_df = all_movies.copy()
-if search_query:
-    filtered_df = filtered_df[filtered_df["title"].str.contains(search_query, case=False, na=False)]
-if selected_genre != "All":
-    filtered_df = filtered_df[filtered_df["genres"].str.contains(selected_genre, case=False, na=False)]
-filtered_df = filtered_df[(filtered_df["release_year"] >= year_bounds[0]) & (filtered_df["release_year"] <= year_bounds[1])]
+page_idx = st.session_state["browse_page"]
+page_df = df.iloc[page_idx * PAGE_SIZE:(page_idx + 1) * PAGE_SIZE]
 
-# Sort data
-if sort_by == "Most Popular":
-    filtered_df = filtered_df.sort_values(by=["rating_count", "avg_rating"], ascending=[False, False])
-elif sort_by == "Highest Rated":
-    filtered_df = filtered_df[filtered_df["rating_count"] >= 5].sort_values(by=["avg_rating", "rating_count"], ascending=[False, False])
-elif sort_by == "Newest":
-    filtered_df = filtered_df.sort_values(by="release_year", ascending=False)
-elif sort_by == "Oldest":
-    filtered_df = filtered_df.sort_values(by="release_year", ascending=True)
-elif sort_by == "Title (A-Z)":
-    filtered_df = filtered_df.sort_values(by="title", ascending=True)
+st.markdown(
+    f'<div style="font-family:var(--font-mono);font-size:0.75rem;color:var(--text-muted);margin-bottom:18px;">'
+    f'SHOWING <b style="color:var(--lime)">{len(page_df)}</b> OF '
+    f'<b style="color:var(--text)">{total}</b> FILMS — PAGE {page_idx+1} OF {n_pages}</div>',
+    unsafe_allow_html=True,
+)
 
-total_matches = len(filtered_df)
-total_pages = max(1, (total_matches + PAGE_SIZE - 1) // PAGE_SIZE)
-
-# Ensure page bounds
-if st.session_state["browse_page_idx"] >= total_pages:
-    st.session_state["browse_page_idx"] = 0
-
-current_page = st.session_state["browse_page_idx"]
-start_idx = current_page * PAGE_SIZE
-page_movies = filtered_df.iloc[start_idx : start_idx + PAGE_SIZE]
-
-# Result counter and pagination bar
-col_meta, col_pag = st.columns([2, 1])
-with col_meta:
-    st.markdown(f"Found **{total_matches}** titles matching criteria. Showing page **{current_page + 1}** of **{total_pages}**.")
-with col_pag:
-    p_prev, p_info, p_next = st.columns([1, 1, 1])
-    with p_prev:
-        if st.button("◀ Prev", disabled=(current_page == 0), key="btn_prev_page", use_container_width=True):
-            st.session_state["browse_page_idx"] -= 1
-            st.rerun()
-    with p_info:
-        st.markdown(f"<p style='text-align: center; margin-top: 6px; color: #94a3b8;'>Page {current_page + 1}</p>", unsafe_allow_html=True)
-    with p_next:
-        if st.button("Next ▶", disabled=(current_page + 1 >= total_pages), key="btn_next_page", use_container_width=True):
-            st.session_state["browse_page_idx"] += 1
-            st.rerun()
-
-st.markdown("---")
-
-if page_movies.empty:
-    st.info("No movies found. Try clearing or expanding your search and filters.")
-else:
-    grid_cols = st.columns(3)
-    for idx, (_, row) in enumerate(page_movies.iterrows()):
+# ── Poster grid ───────────────────────────────────────────────────────────────
+COLS = 4
+for chunk_start in range(0, len(page_df), COLS):
+    chunk = page_df.iloc[chunk_start:chunk_start + COLS]
+    cols = st.columns(COLS)
+    for col_widget, (_, row) in zip(cols, chunk.iterrows()):
         mid = int(row["movie_id"])
-        title = row["title"]
-        genres = row["genres"]
-        year = int(row["release_year"])
-        avg_r = float(row["avg_rating"])
-        count = int(row["rating_count"])
-        
-        user_r = user_ratings_map.get(mid)
-        
-        with grid_cols[idx % 3]:
-            st.markdown(
-                f"""
-                <div class="movie-card">
-                    <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 4px;">
-                        <h4 class="movie-title">{title}</h4>
-                        <span style="background: rgba(255,255,255,0.08); padding: 2px 7px; border-radius: 6px; font-size: 0.78rem; color: #cbd5e1; font-weight: 600;">
-                            {year}
-                        </span>
-                    </div>
-                    <div style="margin-bottom: 10px;">{render_genre_badges(genres)}</div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                        <span class="score-badge">★ {avg_r:.2f} <span style="font-size: 0.75rem; color: #a1a1aa; font-weight: normal;">({count} votes)</span></span>
-                        <span style="font-size: 0.8rem; color: {'#34d399' if user_r else '#94a3b8'}; font-weight: 600;">
-                            {'✓ Rated: ★ ' + str(user_r) if user_r else 'Not Rated'}
-                        </span>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True
-            )
-            
-            # Inline rating row
-            if user_id:
-                r_col1, r_col2 = st.columns([2, 1.2])
-                with r_col1:
-                    rate_selection = st.select_slider(
-                        f"Rate {mid}",
-                        options=[1.0, 2.0, 3.0, 4.0, 5.0],
-                        value=float(user_r) if user_r else 4.0,
-                        format_func=lambda x: f"★ {int(x)}" if x.is_integer() else f"★ {x}",
-                        key=f"browse_slider_{mid}",
-                        label_visibility="collapsed"
-                    )
-                with r_col2:
-                    btn_label = "Update" if user_r else "Rate ★"
-                    if st.button(btn_label, key=f"browse_btn_{mid}", use_container_width=True, type="secondary"):
-                        db.upsert_rating(user_id, mid, rate_selection)
-                        st.toast(f"Saved {rate_selection} ★ for '{title}'!", icon="⭐")
-                        st.rerun()
-            else:
-                st.caption("🔒 Sign in to rate this movie.")
+        user_r = user_rated_map.get(mid)
+        with col_widget:
+            # Poster HTML tile
+            st.markdown(render_movie_card(row, user_rating=user_r), unsafe_allow_html=True)
+
+            # Star Rating widget in glowing neon lime
+            star_default = int(user_r - 1) if (user_r and user_r >= 1.0) else None
+            star_val = st.feedback("stars", key=f"br_{mid}", default=star_default)
+            if star_val is not None:
+                new_val = float(star_val + 1)
+                if new_val != user_r and user:
+                    db.upsert_rating(user["user_id"], mid, new_val)
+                    user_rated_map[mid] = new_val
+                    st.toast(f"Rated **{row['title']}** — {new_val}★", icon="✨")
+
+# ── Pagination controls ───────────────────────────────────────────────────────
+if n_pages > 1:
+    st.markdown("<br>", unsafe_allow_html=True)
+    pn1, pn2, pn3 = st.columns([1, 2, 1])
+    with pn1:
+        if page_idx > 0 and st.button("← Previous", use_container_width=True, key="br_prev"):
+            st.session_state["browse_page"] -= 1
+            st.rerun()
+    with pn2:
+        st.markdown(
+            f'<div style="text-align:center;padding:10px;font-family:var(--font-mono);font-size:0.8rem;color:var(--text-muted);">'
+            f'PAGE <b style="color:var(--lime)">{page_idx+1}</b> OF {n_pages}</div>',
+            unsafe_allow_html=True,
+        )
+    with pn3:
+        if page_idx < n_pages - 1 and st.button("Next →", use_container_width=True, key="br_next"):
+            st.session_state["browse_page"] += 1
+            st.rerun()

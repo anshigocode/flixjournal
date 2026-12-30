@@ -1,201 +1,193 @@
 """
-Model Comparison page (app/pages/4_Model_Comparison.py).
-Comprehensive evaluation dashboard comparing User-Based CF, Item-Based CF, and SVD
-with interactive charts, metric leaderboards, and a live prediction playground.
+app/pages/4_Model_Comparison.py — Algorithm Dashboard
+Neon-forest Gen Z redesign: KPI tiles with neon accents (lime/pink/lavender),
+Plotly interactive dark neon charts, precision/recall benchmarks.
 """
 
 import sys
 from pathlib import Path
+
 import streamlit as st
 import pandas as pd
-import altair as alt
 
-# Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src import config, db
-from app.utils import (
-    init_session,
-    render_sidebar,
-    apply_custom_styles,
-    render_genre_badges,
-    get_evaluation_results,
-    get_recommender_service,
-    get_cached_movies
+from app.styles import load_css
+from app.utils import init_session, render_sidebar, require_auth, get_evaluation_results
+from app.components import render_page_title, render_kpi_card, render_sticker
+
+st.set_page_config(page_title="Model Comparison · FlixJournal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
+load_css()
+init_session()
+render_sidebar()
+require_auth()
+
+st.markdown(
+    render_page_title("Model Benchmarks", "Side-by-side performance evaluation of the 3 recommendation algorithms."),
+    unsafe_allow_html=True,
 )
 
-st.set_page_config(page_title="Model Benchmark · MovieRecSys", page_icon="📊", layout="wide")
-init_session()
-apply_custom_styles()
-render_sidebar()
+# ── Load results ───────────────────────────────────────────────────────────────
+raw_results = get_evaluation_results()
 
-st.title("📊 Collaborative Filtering Benchmark & Analysis")
-st.caption("Rigorous offline comparison of User-Based CF, Item-Based CF, and SVD evaluated on the 80/20 test split (19,548 ratings).")
-
-results_df = get_evaluation_results()
-
-if results_df is None or results_df.empty:
-    st.error("No evaluation results found in `data/results.csv`. Run `python -m src.evaluate` to generate benchmark metrics.")
-else:
-    # Top Leaderboard Podium
-    best_rmse_row = results_df.loc[results_df["RMSE"].idxmin()]
-    best_p5_row = results_df.loc[results_df["Precision@5"].idxmax()]
-    best_r10_row = results_df.loc[results_df["Recall@10"].idxmax()]
-
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.markdown(
-            f"""
-            <div class="stat-card" style="border-color: rgba(59, 130, 246, 0.4);">
-                <div style="font-size: 1.5rem; margin-bottom: 4px;">🥇 Lowest RMSE</div>
-                <div class="stat-val" style="color: #60a5fa;">{best_rmse_row['RMSE']:.4f}</div>
-                <div class="stat-label">Best: <b>{best_rmse_row['Model']}</b></div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-    with col2:
-        st.markdown(
-            f"""
-            <div class="stat-card" style="border-color: rgba(234, 179, 8, 0.4);">
-                <div style="font-size: 1.5rem; margin-bottom: 4px;">🎯 Highest Precision@5</div>
-                <div class="stat-val" style="color: #facc15;">{best_p5_row['Precision@5'] * 100:.1f}%</div>
-                <div class="stat-label">Best: <b>{best_p5_row['Model']}</b></div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-    with col3:
-        st.markdown(
-            f"""
-            <div class="stat-card" style="border-color: rgba(16, 185, 129, 0.4);">
-                <div style="font-size: 1.5rem; margin-bottom: 4px;">📈 Highest Recall@10</div>
-                <div class="stat-val" style="color: #34d399;">{best_r10_row['Recall@10'] * 100:.1f}%</div>
-                <div class="stat-label">Best: <b>{best_r10_row['Model']}</b></div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    # Detailed Benchmark Data Table
-    st.subheader("📋 Complete Benchmark Metrics Table")
-    st.caption("Relevance threshold: Actual rating ≥ 4.0 ⭐.")
-    
-    formatted_table = results_df.copy()
-    st.dataframe(
-        formatted_table.style.format({
-            "RMSE": "{:.4f}",
-            "MAE": "{:.4f}",
-            "Precision@5": "{:.2%}",
-            "Recall@5": "{:.2%}",
-            "Precision@10": "{:.2%}",
-            "Recall@10": "{:.2%}",
-            "Precision@20": "{:.2%}",
-            "Recall@20": "{:.2%}"
-        }).highlight_min(subset=["RMSE", "MAE"], color="#1e3a8a")
-          .highlight_max(subset=["Precision@5", "Recall@5", "Precision@10", "Recall@10", "Precision@20", "Recall@20"], color="#064e3b"),
-        use_container_width=True
+if raw_results is None:
+    st.markdown(
+        '<div class="mrs-card" style="text-align:center;padding:52px 24px;margin-top:24px;">'
+        '<div style="font-size:2.8rem;margin-bottom:12px;">📊</div>'
+        '<div style="font-family:var(--font-display);font-size:1.4rem;font-weight:700;color:var(--text);margin-bottom:6px;">No evaluation data found</div>'
+        '<div style="font-size:0.9rem;color:var(--text-muted);">Run <code style="background:rgba(182,255,59,0.1);color:var(--lime);padding:2px 8px;border-radius:6px;font-family:var(--font-mono);">python -m src.evaluate</code> to generate model benchmark metrics.</div>'
+        '</div>',
+        unsafe_allow_html=True,
     )
+    st.stop()
 
-    st.markdown("---")
+results = raw_results.copy()
+results.columns = [c.strip() for c in results.columns]
+for c in list(results.columns):
+    if c.lower() == "model":
+        results = results.rename(columns={c: "model"})
+    elif c.lower() == "rmse":
+        results = results.rename(columns={c: "RMSE"})
+    elif c.lower() == "mae":
+        results = results.rename(columns={c: "MAE"})
 
-    # Visual Charts
-    st.subheader("📈 Visual Metric Comparisons")
-    chart_c1, chart_c2 = st.columns(2)
+_MODEL_META: dict[str, tuple[str, str]] = {
+    "SVD":     ("SVD (Matrix Factorisation)", "#b6ff3b"),  # Neon Lime
+    "Hybrid":  ("Hybrid (CF + Content)",      "#38bdf8"),  # Electric Cyan/Sky
+    "User":    ("User-Based CF",              "#a78bfa"),  # Lavender
+    "Item":    ("Item-Based CF",              "#ff5ca8"),  # Hot Pink
+    "Content": ("Content-Based",              "#fbbf24"),  # Amber
+}
 
-    with chart_c1:
-        st.markdown("##### 1. Prediction Error (RMSE & MAE) — Lower is Better")
-        err_df = pd.melt(results_df, id_vars=["Model"], value_vars=["RMSE", "MAE"], var_name="Metric", value_name="Error")
-        
-        err_chart = alt.Chart(err_df).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
-            x=alt.X("Model:N", title=""),
-            y=alt.Y("Error:Q", title="Error (Points on 1-5 scale)"),
-            color=alt.Color("Metric:N", scale=alt.Scale(range=["#3b82f6", "#10b981"])),
-            xOffset="Metric:N",
-            tooltip=["Model", "Metric", alt.Tooltip("Error:Q", format=".4f")]
-        ).properties(height=320)
-        st.altair_chart(err_chart, use_container_width=True)
+def _meta(name: str) -> tuple[str, str]:
+    for k, v in _MODEL_META.items():
+        if k.lower() in name.lower() or name.lower() in k.lower():
+            return v
+    return (name, "#34f5a5")
 
-    with chart_c2:
-        st.markdown("##### 2. Precision-Recall Across List Sizes (K = 5, 10, 20)")
-        p_df = pd.melt(results_df, id_vars=["Model"], value_vars=["Precision@5", "Precision@10", "Precision@20"], var_name="K_str", value_name="Score")
-        p_df["K"] = p_df["K_str"].apply(lambda x: int(x.split("@")[1]))
-        
-        p_chart = alt.Chart(p_df).mark_line(point=True, strokeWidth=3).encode(
-            x=alt.X("K:O", title="List Size (K)"),
-            y=alt.Y("Score:Q", title="Precision@K", axis=alt.Axis(format="%")),
-            color=alt.Color("Model:N", scale=alt.Scale(scheme="category10")),
-            tooltip=["Model", "K", alt.Tooltip("Score:Q", format=".2%")]
-        ).properties(height=320)
-        st.altair_chart(p_chart, use_container_width=True)
-
-    st.markdown("---")
-
-    # Live Prediction Playground
-    st.subheader("🎮 Interactive Prediction Playground")
-    st.caption("Pick any movie from the catalog to see how all three algorithms score it in real time for your active profile!")
-
-    user = st.session_state.get("user")
-    active_uid = user["user_id"] if user else 1
-    active_uname = user["username"] if user else "user_1 (Demo)"
-
-    all_movies = get_cached_movies()
-    top_options = all_movies.head(50)
-    
-    selected_mid = st.selectbox(
-        f"Select a movie to test predictions for **{active_uname}**:",
-        options=top_options["movie_id"].tolist(),
-        format_func=lambda x: f"{all_movies.loc[all_movies['movie_id'] == x, 'title'].values[0]} ({all_movies.loc[all_movies['movie_id'] == x, 'release_year'].values[0]})"
+# ── RMSE / MAE KPI tiles ──────────────────────────────────────────────────────
+if all(c in results.columns for c in ["model","RMSE","MAE"]):
+    st.markdown(
+        '<p style="font-family:var(--font-mono);font-size:0.75rem;font-weight:700;letter-spacing:0.14em;'
+        'text-transform:uppercase;color:var(--lime);margin-bottom:12px;">Rating Prediction Accuracy (Lower is Better)</p>',
+        unsafe_allow_html=True,
     )
+    rmae_df = results.drop_duplicates("model")
+    kpi_cols = st.columns(len(rmae_df) * 2)
+    for i, (_, row) in enumerate(rmae_df.iterrows()):
+        m_name = row.get("model", row.get("Model", "Unknown"))
+        label, color = _meta(str(m_name))
+        with kpi_cols[i * 2]:
+            st.markdown(render_kpi_card("RMSE", f"{row['RMSE']:.4f}", sub=label, accent=color), unsafe_allow_html=True)
+        with kpi_cols[i * 2 + 1]:
+            st.markdown(render_kpi_card("MAE", f"{row['MAE']:.4f}", sub=label, accent=color), unsafe_allow_html=True)
 
-    if selected_mid:
-        movie_row = all_movies[all_movies["movie_id"] == selected_mid].iloc[0]
-        service = get_recommender_service()
-        
-        pred_ub = service.models.get("user_based").predict(active_uid, selected_mid) if "user_based" in service.models else 0.0
-        pred_ib = service.models.get("item_based").predict(active_uid, selected_mid) if "item_based" in service.models else 0.0
-        pred_svd = service.models.get("svd").predict(active_uid, selected_mid) if "svd" in service.models else 0.0
+st.markdown("<br>", unsafe_allow_html=True)
 
-        st.markdown(
-            f"""
-            <div class="movie-card" style="margin-top: 10px;">
-                <div style="display: flex; justify-content: space-between; align-items: baseline;">
-                    <h3 style="margin: 0; color: #f8fafc;">{movie_row['title']}</h3>
-                    <span style="color: #94a3b8;">Era: {movie_row['release_year']}</span>
-                </div>
-                <div style="margin: 6px 0 16px 0;">{render_genre_badges(movie_row['genres'])}</div>
-                
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; text-align: center;">
-                    <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.3); border-radius: 10px; padding: 12px;">
-                        <span style="font-size: 0.8rem; color: #94a3b8; text-transform: uppercase;">👥 User-Based CF</span>
-                        <div style="font-size: 1.6rem; font-weight: 800; color: #60a5fa; margin-top: 4px;">★ {pred_ub:.2f}</div>
-                    </div>
-                    <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 10px; padding: 12px;">
-                        <span style="font-size: 0.8rem; color: #94a3b8; text-transform: uppercase;">🎯 Item-Based CF</span>
-                        <div style="font-size: 1.6rem; font-weight: 800; color: #34d399; margin-top: 4px;">★ {pred_ib:.2f}</div>
-                    </div>
-                    <div style="background: rgba(139, 92, 246, 0.1); border: 1px solid rgba(139, 92, 246, 0.3); border-radius: 10px; padding: 12px;">
-                        <span style="font-size: 0.8rem; color: #94a3b8; text-transform: uppercase;">🧠 SVD Matrix Factorization</span>
-                        <div style="font-size: 1.6rem; font-weight: 800; color: #a78bfa; margin-top: 4px;">★ {pred_svd:.2f}</div>
-                    </div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True
+# ── Charts ─────────────────────────────────────────────────────────────────────
+try:
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    BG       = "rgba(0,0,0,0)"
+    PLOT_BG  = "rgba(10,20,15,0.7)"
+    GRID     = "rgba(182,255,59,0.08)"
+    FONT_COL = "#9fb3a6"
+
+    def _base(title_text: str) -> dict:
+        return dict(
+            title=dict(
+                text=title_text,
+                font=dict(family="Bricolage Grotesque, sans-serif", size=16, color="#f3f7f2"),
+            ),
+            paper_bgcolor=BG,
+            plot_bgcolor=PLOT_BG,
+            font=dict(family="Inter, sans-serif", color=FONT_COL),
+            margin=dict(l=40, r=20, t=50, b=40),
+            xaxis=dict(gridcolor=GRID, zerolinecolor=GRID, tickfont=dict(family="Space Mono", size=11)),
+            yaxis=dict(gridcolor=GRID, zerolinecolor=GRID, tickfont=dict(family="Space Mono", size=11)),
+            legend=dict(
+                bgcolor="rgba(8,16,12,0.8)",
+                bordercolor="rgba(182,255,59,0.2)",
+                borderwidth=1,
+                font=dict(family="Space Mono", size=11, color="#f3f7f2"),
+            ),
+            hoverlabel=dict(
+                bgcolor="#060d0a",
+                font_size=12,
+                bordercolor="var(--lime)",
+                font_family="Space Mono",
+            ),
         )
 
-    st.markdown("---")
+    tab1, tab2, tab3 = st.tabs(["RMSE & MAE Comparison", "Precision & Recall @ K", "Complete Metrics Table"])
 
-    # Architectural Trade-offs
-    st.subheader("💡 Architectural Analysis & Trade-offs")
-    st.markdown("""
-    | Approach | Underlying Mechanism | Primary Strengths | Primary Weaknesses | Production Recommendation |
-    | :--- | :--- | :--- | :--- | :--- |
-    | **User-Based CF** | Pearson correlation on mean-centered ratings; Top-$k$ nearest neighbors. | Intuitive; high serendipity; leverages collective wisdom across users. | Compute complexity scales with $O(\|U\|^2)$; sparse neighbor overlap. | Best for medium-sized platforms with high user interaction density. |
-    | **Item-Based CF** | Cosine similarity between item vectors across historical users. | Stable item similarity matrix; can be computed offline; fast real-time lookup. | Requires sufficient ratings per item; popular item bias. | Ideal for large platforms where items change less frequently than users. |
-    | **SVD Matrix Factorization** | Low-rank matrix decomposition capturing latent dimensions via regularized SGD. | Superior accuracy; robust to sparsity; ultra-fast $O(k)$ inference latency. | Latent factors are hard to explain; requires batch retraining. | **Recommended production default** for personalized user feeds. |
-    """)
+    with tab1:
+        if all(c in results.columns for c in ["model","RMSE","MAE"]):
+            df_rm = results.drop_duplicates("model")
+            labels = [_meta(m)[0] for m in df_rm["model"]]
+            colors = [_meta(m)[1] for m in df_rm["model"]]
+            fig = go.Figure()
+            fig.add_trace(go.Bar(
+                name="RMSE", x=labels, y=df_rm["RMSE"].tolist(),
+                marker_color=colors, opacity=0.9,
+                text=[f"{v:.4f}" for v in df_rm["RMSE"]], textposition="auto",
+                textfont=dict(color="#060d0a", family="Space Mono", size=12),
+            ))
+            fig.add_trace(go.Bar(
+                name="MAE", x=labels, y=df_rm["MAE"].tolist(),
+                marker_color=colors, opacity=0.45,
+                text=[f"{v:.4f}" for v in df_rm["MAE"]], textposition="auto",
+                textfont=dict(color="#f3f7f2", family="Space Mono", size=11),
+            ))
+            fig.update_layout(**_base("RMSE & MAE by Model (Lower is Better)"), barmode="group")
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.info("RMSE/MAE columns not found in results.csv")
+
+    with tab2:
+        prec_cols = [c for c in results.columns if c.lower().startswith("precision")]
+        rec_cols  = [c for c in results.columns if c.lower().startswith("recall")]
+        if prec_cols or rec_cols:
+            fig2 = make_subplots(rows=1, cols=2, subplot_titles=["Precision @ K", "Recall @ K"], horizontal_spacing=0.12)
+            for _, row in results.iterrows():
+                m_name = row.get("model", row.get("Model", "Unknown"))
+                label, color = _meta(str(m_name))
+                for pc in prec_cols:
+                    k = pc.split("@")[-1] if "@" in pc else pc
+                    fig2.add_trace(go.Bar(name=f"{label} @{k}", x=[f"K={k}"], y=[row[pc]], marker_color=color, showlegend=True), row=1, col=1)
+                for rc in rec_cols:
+                    k = rc.split("@")[-1] if "@" in rc else rc
+                    fig2.add_trace(go.Bar(name=f"{label} @{k}", x=[f"K={k}"], y=[row[rc]], marker_color=color, showlegend=False, opacity=0.75), row=1, col=2)
+            fig2.update_layout(
+                paper_bgcolor=BG, plot_bgcolor=PLOT_BG,
+                font=dict(family="Inter", color=FONT_COL),
+                margin=dict(l=40, r=20, t=60, b=40),
+                legend=dict(bgcolor="rgba(8,16,12,0.8)", bordercolor="rgba(182,255,59,0.2)", borderwidth=1),
+                hoverlabel=dict(bgcolor="#060d0a"),
+                title=dict(text="Top-N Ranking Quality (Higher is Better)", font=dict(family="Bricolage Grotesque", size=16, color="#f3f7f2")),
+            )
+            fig2.update_xaxes(gridcolor=GRID)
+            fig2.update_yaxes(gridcolor=GRID)
+            st.plotly_chart(fig2, use_container_width=True)
+        else:
+            num_cols = [c for c in results.columns if c != "model" and pd.api.types.is_numeric_dtype(results[c])]
+            if num_cols:
+                fig_gen = go.Figure()
+                for c in num_cols:
+                    fig_gen.add_trace(go.Bar(name=c, x=results["model"].tolist(), y=results[c].tolist()))
+                fig_gen.update_layout(**_base("Model Metrics"), barmode="group")
+                st.plotly_chart(fig_gen, use_container_width=True)
+
+    with tab3:
+        st.dataframe(
+            results,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+except ImportError:
+    st.info("Install Plotly (`pip install plotly`) to view visual comparison charts.")
+    st.dataframe(results, use_container_width=True)

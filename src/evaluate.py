@@ -12,7 +12,14 @@ import pandas as pd
 from sklearn.metrics import mean_squared_error, mean_absolute_error
 
 from src import config
-from src.models import BaseRecommender, UserBasedCF, ItemBasedCF, SVDRecommender
+from src.models import (
+    BaseRecommender,
+    UserBasedCF,
+    ItemBasedCF,
+    SVDRecommender,
+    ContentBasedRecommender,
+    HybridRecommender
+)
 
 def evaluate_rating_prediction(
     model: BaseRecommender,
@@ -105,19 +112,21 @@ def run_evaluation_pipeline(
     # Load or fit models
     if models_dict is None:
         models_dict = {}
-        for key, fname in [("User-Based CF", "user_cf.joblib"), ("Item-Based CF", "item_cf.joblib"), ("SVD", "svd.joblib")]:
+        model_configs = [
+            ("User-Based CF", "user_cf.joblib", UserBasedCF),
+            ("Item-Based CF", "item_cf.joblib", ItemBasedCF),
+            ("SVD", "svd.joblib", SVDRecommender),
+            ("Content-Based", "content.joblib", ContentBasedRecommender),
+            ("Hybrid (CF + Content)", "hybrid.joblib", HybridRecommender),
+        ]
+        for key, fname, cls in model_configs:
             m_path = config.MODELS_DIR / fname
             if m_path.exists():
                 print(f"[INFO] Loading {key} from {m_path}...")
                 models_dict[key] = BaseRecommender.load(m_path)
             else:
                 print(f"[INFO] Training {key} on train set...")
-                if key == "User-Based CF":
-                    models_dict[key] = UserBasedCF().fit(train_df)
-                elif key == "Item-Based CF":
-                    models_dict[key] = ItemBasedCF().fit(train_df)
-                else:
-                    models_dict[key] = SVDRecommender().fit(train_df)
+                models_dict[key] = cls().fit(train_df)
                     
     results_list = []
     print("\n" + "=" * 60)

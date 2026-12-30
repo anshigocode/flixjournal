@@ -1,203 +1,205 @@
 """
-Recommendations page (app/pages/3_Recommendations.py).
-Provides Top-N personalized recommendations using User-Based CF, Item-Based CF,
-or SVD Matrix Factorization, with Bayesian fallback for cold-start users.
-Features rich movie cards, explanation tags, and instant rate-in-place widgets.
+app/pages/3_Recommendations.py — Tonight's Picks
+Neon-forest Gen Z redesign: expressive header, segmented model selector,
+neon score rings, shimmer skeleton, and instant star rating.
 """
 
 import sys
-import time
 from pathlib import Path
-import streamlit as st
-import pandas as pd
+import time
 
-# Add project root to sys.path
+import pandas as pd
+import streamlit as st
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src import config, db
-from src.data_prep import GENRE_NAMES
-from app.utils import (
-    init_session,
-    render_sidebar,
-    apply_custom_styles,
-    render_genre_badges,
-    require_auth,
-    get_recommender_service
-)
+from app.styles import load_css
+from app.utils import init_session, render_sidebar, require_auth, get_recommender_service, get_cached_movies
+from app.components import render_rec_card, render_page_title, render_sticker, skeleton
 
-st.set_page_config(page_title="Personalized Recommendations · MovieRecSys", page_icon="🎯", layout="wide")
+st.set_page_config(page_title="Tonight's Picks · FlixJournal", page_icon="✨", layout="wide", initial_sidebar_state="expanded")
+load_css()
 init_session()
-apply_custom_styles()
 render_sidebar()
-
 user = require_auth()
-user_id = user["user_id"]
-username = user["username"]
 
-st.title("🎯 Personalized Recommendations")
-st.caption(f"Curated recommendations for **{username}** based on collaborative filtering models.")
-
-service = get_recommender_service()
-
-# Model Cards & Settings
-with st.container():
-    st.markdown("#### ⚙️ Recommendation Configuration")
-    col_model, col_n, col_genre = st.columns([1.8, 1.2, 1.2])
-
-    with col_model:
-        model_selection = st.selectbox(
-            "Select Recommendation Algorithm:",
-            options=["SVD (Matrix Factorization)", "Item-Based CF", "User-Based CF"],
-            index=0,
-            help="Choose between Latent Factor SVD, Item-Item Similarity, or User-User Neighborhood CF."
-        )
-
-    with col_n:
-        top_n = st.slider("Number of Recommendations:", min_value=5, max_value=30, value=config.DEFAULT_TOP_N, step=5)
-
-    with col_genre:
-        all_genres = ["All"] + [g for g in GENRE_NAMES if g != "unknown"]
-        genre_filter = st.selectbox("Genre Filter:", all_genres, index=0)
-
-# Model description badge
-model_descriptions = {
-    "SVD (Matrix Factorization)": "🧠 <b>SVD Matrix Factorization</b>: Decomposes the rating matrix into latent taste factors. Best accuracy, robust against sparsity.",
-    "Item-Based CF": "🎯 <b>Item-Based CF</b>: Identifies items with similar rating patterns to movies you previously rated highly.",
-    "User-Based CF": "👥 <b>User-Based CF</b>: Finds users whose taste profiles strongly correlate with yours and recommends their favorites."
-}
 st.markdown(
-    f"""
-    <div style="background: rgba(30, 41, 59, 0.4); border-left: 4px solid #60a5fa; padding: 10px 14px; border-radius: 0 8px 8px 0; margin-bottom: 20px; font-size: 0.88rem; color: #cbd5e1;">
-        {model_descriptions.get(model_selection)}
-    </div>
-    """,
-    unsafe_allow_html=True
+    render_page_title("Tonight's Picks", "AI recommendations calibrated to your personal film DNA."),
+    unsafe_allow_html=True,
 )
 
-# Run Inference with Latency Measurement
-start_time = time.perf_counter()
-recs_df, is_fallback, status_msg = service.get_recommendations(
-    user_id=user_id,
-    model_name=model_selection,
-    n=top_n,
-    genre=genre_filter if genre_filter != "All" else None
+# ── Cold-start check ───────────────────────────────────────────────────────────
+user_ratings_df = db.get_user_ratings(user["user_id"])
+n_rated = len(user_ratings_df)
+is_cold = n_rated < config.MIN_RATINGS_FOR_PERSONALIZATION
+
+if is_cold:
+    needed = config.MIN_RATINGS_FOR_PERSONALIZATION - n_rated
+    st.markdown(
+        f'<div class="mrs-card" style="padding:16px 20px;margin-bottom:20px;display:flex;align-items:center;gap:14px;border-color:rgba(255,92,168,0.3);">'
+        f'<span style="font-size:1.8rem;">🔥</span>'
+        f'<div><div style="font-family:var(--font-display);font-weight:700;color:var(--pink);font-size:1.05rem;">Popular Picks Fallback Mode</div>'
+        f'<div style="font-size:0.85rem;color:var(--text-muted);margin-top:2px;">Rate <b style="color:var(--lime);">{needed} more</b> film(s) in Browse or Diary to unlock personalized matrix factorisation.</div></div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+# ── Controls ──────────────────────────────────────────────────────────────────
+ctrl1, ctrl2, ctrl3 = st.columns([2, 2, 2])
+
+with ctrl1:
+    st.markdown(
+        '<div style="font-family:var(--font-mono);font-size:0.72rem;font-weight:700;letter-spacing:0.12em;'
+        'text-transform:uppercase;color:var(--lime);margin-bottom:8px;">ALGORITHM ENGINE</div>',
+        unsafe_allow_html=True,
+    )
+    MODEL_OPTIONS = {
+        "Hybrid (CF + Content) ⚡": "hybrid",
+        "SVD (Best Accuracy) 🎯":   "svd",
+        "Item-Based CF ⚡":          "item_based",
+        "User-Based CF 👥":          "user_based",
+    }
+    model_label = st.radio("Model", list(MODEL_OPTIONS.keys()), index=0,
+                            label_visibility="collapsed", key="rec_model")
+    model_name = MODEL_OPTIONS[model_label]
+
+with ctrl2:
+    st.markdown(
+        '<div style="font-family:var(--font-mono);font-size:0.72rem;font-weight:700;letter-spacing:0.12em;'
+        'text-transform:uppercase;color:var(--lime);margin-bottom:8px;">TOP PICKS COUNT</div>',
+        unsafe_allow_html=True,
+    )
+    top_n = st.slider("Top N", 5, 30, 10, 1, label_visibility="collapsed", key="rec_topn")
+    boost_recent = st.checkbox("Boost 2024–2026 releases 🚀", value=False, key="rec_boost")
+
+with ctrl3:
+    st.markdown(
+        '<div style="font-family:var(--font-mono);font-size:0.72rem;font-weight:700;letter-spacing:0.12em;'
+        'text-transform:uppercase;color:var(--lime);margin-bottom:8px;">GENRE FILTER</div>',
+        unsafe_allow_html=True,
+    )
+    all_movies = get_cached_movies()
+    all_genres = sorted({g.strip() for gs in all_movies["genres"].dropna() for g in gs.split("|") if g.strip() and g.strip() != "Unknown"})
+    genre_filter = st.selectbox("Genre", ["Any Genre"] + all_genres,
+                                 label_visibility="collapsed", key="rec_genre")
+    genre_arg = None if genre_filter == "Any Genre" else genre_filter
+
+st.markdown('<hr/>', unsafe_allow_html=True)
+
+# ── Model info badge ──────────────────────────────────────────────────────────
+_MODEL_INFO = {
+    "hybrid":     ("var(--lime)",     "Hybrid CF + Content Engine",      "Blends collaborative filtering with TF-IDF over synopsis, genres, keywords, cast, and director. Ideal for new 2024–2026 releases."),
+    "svd":        ("var(--lavender)", "SVD Latent Matrix Factorisation", "Surprise SVD decomposition. Learns 100 latent user and film preference dimensions. Lowest RMSE ≈ 0.93."),
+    "item_based": ("var(--pink)",     "Item-Item Cosine Similarity",     "Cosine similarity over movie co-rating vectors. Recommends films aligned with your highest rated titles."),
+    "user_based": ("#38bdf8",         "User-User Pearson Correlation",   "Finds cinephiles with mathematically closest rating patterns and aggregates their recommendations."),
+}
+m_color, m_name, m_desc = _MODEL_INFO.get(model_name, _MODEL_INFO["hybrid"])
+st.markdown(
+    f'<div class="mrs-card" style="border-left:3px solid {m_color};padding:14px 18px;margin-bottom:20px;">'
+    f'<div style="font-family:var(--font-display);font-size:0.98rem;font-weight:800;color:{m_color};margin-bottom:4px;">{m_name}</div>'
+    f'<div style="font-size:0.85rem;color:var(--text-muted);line-height:1.5;">{m_desc}</div>'
+    f'</div>',
+    unsafe_allow_html=True,
 )
-latency_ms = (time.perf_counter() - start_time) * 1000
 
-if is_fallback:
-    st.markdown(
-        f"""
-        <div style="background: linear-gradient(135deg, rgba(234, 179, 8, 0.15), rgba(180, 83, 9, 0.2)); border: 1px solid rgba(234, 179, 8, 0.4); border-radius: 12px; padding: 16px; margin-bottom: 20px;">
-            <div style="display: flex; gap: 12px; align-items: center;">
-                <span style="font-size: 2rem;">🌟</span>
-                <div>
-                    <b style="color: #facc15; font-size: 1.05rem;">Cold Start Fallback Mode</b>
-                    <p style="margin: 4px 0 0 0; color: #fef08a; font-size: 0.9rem;">
-                        {status_msg}
-                    </p>
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
-else:
-    st.markdown(
-        f"""
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-            <div>
-                <h3 style="margin: 0; color: #f8fafc;">Top {len(recs_df)} Tailored Recommendations</h3>
-                <p style="margin: 0; color: #94a3b8; font-size: 0.85rem;">Generated via <b>{model_selection}</b> &bull; Inference latency: <span style="color: #34d399; font-weight: 600;">{latency_ms:.1f} ms</span></p>
-            </div>
-            <span class="score-badge" style="background: rgba(59, 130, 246, 0.15); border-color: rgba(59, 130, 246, 0.4); color: #60a5fa;">
-                Never Recommended Before ✓
-            </span>
-        </div>
-        """,
-        unsafe_allow_html=True
+# ── Generate button + recommendations ─────────────────────────────────────────
+if st.button("Generate Recommendations ✨", type="primary", key="gen_btn"):
+    st.session_state["_rec_trigger"] = True
+    st.session_state["_rec_model"] = model_name
+    st.session_state["_rec_n"] = top_n
+    st.session_state["_rec_genre"] = genre_arg
+    st.session_state["_rec_boost"] = boost_recent
+
+if st.session_state.get("_rec_trigger", False):
+    cached_model  = st.session_state.get("_rec_model", model_name)
+    cached_n      = st.session_state.get("_rec_n", top_n)
+    cached_genre  = st.session_state.get("_rec_genre", genre_arg)
+    cached_boost  = st.session_state.get("_rec_boost", False)
+
+    # Shimmer skeleton placeholder while computing
+    skel_slot = st.empty()
+    skel_slot.markdown(
+        skeleton("72px", 1.0) + skeleton("72px", 0.7) + skeleton("72px", 0.4),
+        unsafe_allow_html=True,
     )
 
-if recs_df.empty:
-    st.info("No recommendations found for this genre filter. Try selecting 'All' genres or rating additional movies.")
-else:
-    for rank, (idx, row) in enumerate(recs_df.iterrows(), 1):
-        mid = int(row["movie_id"])
-        title = row["title"]
-        genres = row["genres"]
-        year = int(row["release_year"])
-        pred_rating = float(row["predicted_rating"])
-
-        # Determine reason badge
-        if is_fallback:
-            reason_badge = '<span class="genre-badge" style="background-color: #f59e0b;">🌟 Bayesian Popular</span>'
-        elif "svd" in model_selection.lower():
-            reason_badge = '<span class="genre-badge" style="background-color: #8b5cf6;">🧠 Latent Taste Match</span>'
-        elif "item" in model_selection.lower():
-            reason_badge = '<span class="genre-badge" style="background-color: #10b981;">🎯 Similar to Your Favorites</span>'
+    t0 = time.perf_counter()
+    svc = get_recommender_service()
+    fallback_flag = is_cold
+    status_msg = ""
+    try:
+        res = svc.get_recommendations(
+            user_id=user["user_id"],
+            model_name=cached_model,
+            n=cached_n,
+            genre=cached_genre,
+            genre_filter=cached_genre,
+            boost_recent=cached_boost,
+        )
+        if isinstance(res, tuple):
+            recs, fallback_flag, status_msg = res
         else:
-            reason_badge = '<span class="genre-badge" style="background-color: #3b82f6;">👥 Liked by Similar Users</span>'
+            recs = res
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        err = None
+    except Exception as e:
+        recs = None
+        err = str(e)
+        latency_ms = 0
 
-        with st.container():
-            col_rank, col_details, col_pred, col_rate = st.columns([0.8, 5.5, 2.2, 2.5])
+    skel_slot.empty()
 
-            with col_rank:
-                st.markdown(
-                    f"""
-                    <div style="display: flex; height: 100%; align-items: center; justify-content: center; padding-top: 14px;">
-                        <span class="rank-pill">#{rank}</span>
-                    </div>
-                    """,
-                    unsafe_allow_html=True
-                )
+    if err:
+        st.error(f"Recommendation engine error: {err}")
+        st.stop()
 
-            with col_details:
-                st.markdown(
-                    f"""
-                    <div style="padding-top: 4px;">
-                        <div style="display: flex; align-items: baseline; gap: 8px;">
-                            <h4 style="margin: 0; color: #f8fafc; font-size: 1.15rem;">{title}</h4>
-                            <span style="color: #94a3b8; font-size: 0.85rem;">({year})</span>
-                        </div>
-                        <div style="margin: 6px 0 4px 0;">
-                            {render_genre_badges(genres)}
-                            {reason_badge}
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True
-                )
+    if recs is None or recs.empty:
+        st.markdown(
+            '<div class="mrs-card" style="text-align:center;padding:48px;">'
+            '<div style="font-size:2.2rem;margin-bottom:12px;">🍿</div>'
+            '<div style="font-family:var(--font-display);color:var(--text);font-size:1.2rem;font-weight:700;margin-bottom:6px;">No matches found</div>'
+            '<div style="font-size:0.85rem;color:var(--text-muted);">Try changing the genre filter or switch to another algorithm engine.</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        st.stop()
 
-            with col_pred:
-                st.markdown(
-                    f"""
-                    <div style="padding-top: 6px; text-align: center;">
-                        <span class="score-badge" style="font-size: 1.05rem;">
-                            ★ {pred_rating:.2f} <span style="font-size: 0.75rem; color: #a1a1aa; font-weight: normal;">/ 5.0</span>
-                        </span>
-                        <div style="font-size: 0.75rem; color: #94a3b8; margin-top: 4px;">Predicted Score</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True
-                )
+    # ── Results header ──────────────────────────────────────────────────────────
+    fallback_flag = fallback_flag or is_cold
+    pill_html = "&nbsp;<span class='mrs-sticker sticker-pink' style='font-size:0.6rem;padding:2px 8px;'>POPULAR PICKS</span>" if fallback_flag else ""
+    st.markdown(
+        f'<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">'
+        f'<div style="font-family:var(--font-display);font-size:1.15rem;font-weight:800;color:var(--text);">'
+        f'{len(recs)} Recommendations for You{pill_html}</div>'
+        f'<div style="font-family:var(--font-mono);font-size:0.75rem;color:var(--lime);">⚡ {latency_ms}ms LATENCY</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 
-            with col_rate:
-                st.caption("Seen it? Rate now:")
-                c_sel, c_btn = st.columns([1.6, 1])
-                with c_sel:
-                    rate_val = st.select_slider(
-                        f"Rate rec {mid}",
-                        options=[1.0, 2.0, 3.0, 4.0, 5.0],
-                        value=4.0,
-                        format_func=lambda x: f"★ {int(x)}" if x.is_integer() else f"★ {x}",
-                        key=f"rec_slider_{mid}",
-                        label_visibility="collapsed"
-                    )
-                with c_btn:
-                    if st.button("Rate", key=f"rec_btn_{mid}", use_container_width=True, type="primary"):
-                        db.upsert_rating(user_id, mid, rate_val)
-                        st.toast(f"Rated '{title}' with {rate_val} ★! Recalculating...", icon="🎉")
-                        st.rerun()
-
-            st.markdown("<hr style='margin: 10px 0; border-color: rgba(255,255,255,0.06);'>", unsafe_allow_html=True)
+    # ── Rec rows ────────────────────────────────────────────────────────────────
+    for rank, (_, row) in enumerate(recs.iterrows(), start=1):
+        st.markdown(
+            render_rec_card(rank, row, is_fallback=fallback_flag, model_name=cached_model),
+            unsafe_allow_html=True,
+        )
+        # Rate in-place with stars
+        mid = int(row.get("movie_id", 0))
+        existing = user_ratings_df[user_ratings_df["movie_id"] == mid]["rating"].values
+        default_r = float(existing[0]) if len(existing) > 0 else 0.0
+        star_idx = int(default_r - 1) if default_r >= 1.0 else None
+        star_val = st.feedback("stars", key=f"rr_{mid}", default=star_idx)
+        if star_val is not None:
+            new_r = float(star_val + 1)
+            if new_r != default_r and user:
+                db.upsert_rating(user["user_id"], mid, new_r)
+                st.toast(f"Rated **{row['title']}** — {new_r}★", icon="✨")
+else:
+    st.markdown(
+        '<div style="min-height:180px;display:flex;align-items:center;justify-content:center;'
+        'color:var(--text-muted);font-size:0.92rem;font-family:var(--font-mono);text-align:center;">'
+        '✦ Tap "Generate Recommendations ✨" above to compute your taste matches ✦</div>',
+        unsafe_allow_html=True,
+    )

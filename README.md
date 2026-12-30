@@ -1,233 +1,204 @@
-# 🎬 Movie Recommendation System (MovieRecSys)
-
-A complete, production-grade personalized movie recommendation platform built with collaborative filtering algorithms on the **MovieLens 100K** dataset, persisted in **SQLite**, and delivered via an interactive multi-page **Streamlit** web application.
-
----
-
-## 📌 Architecture & Design
-
-```mermaid
-flowchart TD
-    subgraph Data Pipeline
-        ML[MovieLens 100K] --> DP[data_prep.py]
-        DP --> SQLite[(SQLite app.db)]
-        DP --> Split[Train/Test 80/20]
-    end
-
-    subgraph Collaborative Filtering Models
-        Split --> UBCF[User-Based CF Cosine / Pearson]
-        Split --> IBCF[Item-Based CF Cosine]
-        Split --> SVD[SVD Matrix Factorization]
-        UBCF --> Models[(models/*.joblib)]
-        IBCF --> Models
-        SVD --> Models
-    end
-
-    subgraph Service Layer
-        Models --> RecService[RecommenderService]
-        SQLite --> RecService
-        RecService --> Fallback[Bayesian Weighted Fallback for Cold Start]
-    end
-
-    subgraph Streamlit Web Application
-        RecService --> App[Streamlit App]
-        App --> P1[Home & Onboarding Wizard]
-        App --> P2[Browse & Search Catalog]
-        App --> P3[My Ratings History & Edit/Delete]
-        App --> P4[Top-N Recommendations & Live Rating]
-        App --> P5[Model Comparison Dashboard]
-    end
-```
+# 🎬 FlixJournal
 
 ---
 
 ## 🛠️ Tech Stack
 
-- **Python**: 3.11
-- **Data & Linear Algebra**: Pandas, NumPy, Scikit-learn, Scikit-surprise (with automatic TruncatedSVD fallback)
-- **Database**: SQLite3 with indexes and unique constraint on `(user_id, movie_id)`
-- **Security & Auth**: bcrypt password hashing
-- **UI Framework**: Streamlit with `@st.cache_resource` and `@st.cache_data`
-- **Model Serialization**: joblib
-- **Testing**: pytest (22 passing unit tests)
-- **Interactive Notebooks**: Jupyter Notebook
+- **Language**: Python 3.11
+- **Web App**: Streamlit (`app/`)
+- **Recommenders**: Scikit-learn, Scikit-surprise (with `TruncatedSVD` fallback), SciPy, NumPy, Pandas, Joblib
+- **Database**: SQLite3 with FTS5 full-text search triggers and indexes (`data/app.db`)
+- **Auth & Security**: `bcrypt` password hashing, parameterized SQL queries
+- **Charts**: Plotly (`plotly.graph_objects`)
+- **Testing**: `pytest`
 
 ---
 
-## 📂 Project Structure
+## 🖥️ Pages
 
-```
-movie-recsys/
+- **`app/main.py` — Home / Mission Control**: Sign In, Create Account, 5-film onboarding wizard, user taste KPIs, and Quick Jump navigation.
+- **`app/pages/1_Browse.py` — Browse Catalogue**: Search by title, filter by genre and release year, sort (`Most Rated`, `Top Rated`, `Newest`, `Oldest`, `A–Z`), paginate (24 titles/page), and rate inline.
+- **`app/pages/2_My_Ratings.py` — Film Diary**: Personal stats (`Films Rated`, `Avg Rating`, `Loved >= 4★`, `Top Genre`), diary search/genre/minimum-score filters, and rating edit/remove controls.
+- **`app/pages/3_Recommendations.py` — Tonight's Picks**: Segmented engine selector (`Hybrid (CF + Content)`, `SVD`, `Item-Based CF`, `User-Based CF`), Top-N slider (5–30), genre filter, `Boost 2024–2026 releases` toggle, and Bayesian weighted popular-picks fallback for cold-start users (`< 5` ratings).
+- **`app/pages/4_Model_Comparison.py` — Model Benchmarks**: KPI tiles and Plotly charts comparing RMSE, MAE, Precision@K, and Recall@K from `data/results.csv`.
+
+---
+
+## 📁 Project Structure
+
+```text
+flixjournal/
 ├── app/
-│   ├── main.py                  # Entrypoint, Auth & New User Onboarding
-│   ├── utils.py                 # Shared caching, session helpers, sidebar
-│   └── pages/
-│       ├── 1_Browse.py          # Search catalog, genre/year filters, 1-5 rating
-│       ├── 2_My_Ratings.py      # Rating history with inline edit and delete
-│       ├── 3_Recommendations.py # Top-N recommendation engine with rate-in-place
-│       └── 4_Model_Comparison.py# Interactive benchmark metrics and charts
-├── data/
-│   ├── ml-100k/                 # Raw MovieLens 100K files (u.data, u.item, etc.)
-│   ├── processed/               # Cleaned datasets, 80/20 train/test splits
-│   ├── app.db                   # SQLite database (seeded with 97K+ ratings)
-│   └── results.csv              # Offline evaluation metrics
-├── models/
-│   ├── user_cf.joblib           # Precomputed User-Based CF model
-│   ├── item_cf.joblib           # Precomputed Item-Based CF model
-│   └── svd.joblib               # Precomputed SVD model
-├── notebooks/
-│   ├── 01_eda.ipynb             # Exploratory Data Analysis & sparsity
-│   ├── 02_models.ipynb          # Model similarity inspection & predictions
-│   └── 03_evaluation.ipynb      # Metrics calculation & comparison charts
+│   ├── main.py
+│   ├── components.py
+│   ├── styles.py
+│   ├── utils.py
+│   ├── pages/
+│   │   ├── 1_Browse.py
+│   │   ├── 2_My_Ratings.py
+│   │   ├── 3_Recommendations.py
+│   │   └── 4_Model_Comparison.py
+│   └── static/posters/
 ├── src/
-│   ├── __init__.py
-│   ├── config.py                # Centralized hyperparameters & paths
-│   ├── data_prep.py             # Data loader, cleaner, year/genre extraction, splits
-│   ├── db.py                    # SQLite schema, queries, user & rating CRUD
-│   ├── auth.py                  # Bcrypt password hashing & validation
-│   ├── models.py                # BaseRecommender, UserBasedCF, ItemBasedCF, SVDRecommender
-│   ├── recommender.py           # Top-N recommendation service & Bayesian cold start
-│   └── evaluate.py              # RMSE, MAE, Precision@K, Recall@K benchmark
+│   ├── config.py
+│   ├── auth.py
+│   ├── db.py
+│   ├── data_prep.py
+│   ├── models.py
+│   ├── recommender.py
+│   └── evaluate.py
+├── scripts/
+│   ├── migrate_schema.py
+│   ├── ingest_tmdb.py
+│   └── import_movielens.py
 ├── tests/
-│   ├── test_data_prep.py        # Data pipeline tests
-│   ├── test_db.py               # Database and authentication tests
-│   ├── test_models.py           # Model fitting, prediction, and persistence tests
-│   └── test_recommender.py      # Recommendation and cold-start fallback tests
-├── download_data.py             # Automated dataset downloader
-├── requirements.txt             # Pinned Python package dependencies
-├── .gitignore                   # Ignored files (venv, caches, temporary files)
-└── README.md
+│   ├── test_data_prep.py
+│   ├── test_db.py
+│   ├── test_hybrid.py
+│   ├── test_models.py
+│   ├── test_recommender.py
+│   └── test_reviews.py
+├── notebooks/
+│   ├── 01_eda.ipynb
+│   ├── 02_models.ipynb
+│   └── 03_evaluation.ipynb
+├── data/
+│   └── results.csv
+├── .streamlit/config.toml
+├── .env.example
+├── .gitignore
+├── download_data.py
+├── generate_notebooks.py
+└── requirements.txt
 ```
 
 ---
 
-## ⚡ Quick Start
+## 🚀 Setup & Installation
 
-### 1. Clone & Set Up Environment
 ```bash
-# Clone or navigate to the project directory
-cd movie-recsys
-
-# Create a Python 3.11 virtual environment
-py -3.11 -m venv venv
-
-# Activate virtual environment
-# Windows (PowerShell):
-.\venv\Scripts\Activate.ps1
-# Linux/macOS:
-source venv/bin/activate
-
-# Upgrade pip and install dependencies
-python -m pip install --upgrade pip
+git clone https://github.com/anshigocode/flixjournal.git
+cd flixjournal
+python -m venv venv
+.\venv\Scripts\activate      # Windows
+# source venv/bin/activate   # macOS / Linux
 pip install -r requirements.txt
+pip install plotly           # Required for charts in Model Benchmarks
 ```
 
-### 2. Download Data & Prepare Files
-```bash
-# 1. Download and extract MovieLens 100K
-python download_data.py
+### TMDB API Key Configuration
 
-# 2. Clean data, extract features, filter sparsity, and produce 80/20 train/test split
-python -m src.data_prep
+1. Create a free account at [themoviedb.org](https://www.themoviedb.org/signup) and generate an API Key (v3) or Read Access Token (v4) in **Settings → API**.
+2. Copy `.env.example` to `.env`:
+
+```env
+TMDB_API_KEY=your_tmdb_api_key_or_token_here
 ```
 
-### 3. Initialize & Seed SQLite Database
+Never commit `.env` (already listed in `.gitignore`).
+
+---
+
+## 🗄️ Data Pipeline & TMDB Ingestion
+
+### 1. Migrate SQLite Schema
+
 ```bash
-# Creates users, movies, ratings tables, indexes, and seeds 1,682 movies & 97K+ ratings
-python -m src.db
+python scripts/migrate_schema.py
 ```
 
-### 4. Train Models & Run Evaluation Benchmark
+Non-destructively adds TMDB metadata columns, `reviews` and `review_likes` tables, performance indexes (`release_year`, `popularity`, `genres`, unique `tmdb_id`), and the `movies_fts` FTS5 virtual table while preserving existing users and ratings.
+
+### 2. Ingest TMDB Catalogue
+
 ```bash
-# Train and serialize all 3 models to models/
+# Quick sample (top movies from 2025)
+python scripts/ingest_tmdb.py --sample
+
+# Specific year
+python scripts/ingest_tmdb.py --year 2025
+
+# Full configured range (resumable via data/tmdb_checkpoint.json)
+python scripts/ingest_tmdb.py
+
+# Incremental updates (new releases since YYYY-MM-DD)
+python scripts/ingest_tmdb.py --since 2026-01-01
+
+# Refresh cached records older than 5 months
+python scripts/ingest_tmdb.py --refresh
+```
+
+> **Catalogue Thresholds (`src/config.py`)**: TMDB indexes hundreds of thousands of obscure titles, so "all movies" in FlixJournal refers to films meeting the quality filters `TMDB_MIN_VOTE_COUNT = 50`, `MIN_YEAR = 1900`, and `MAX_YEAR = 2026` (capped at `~25 req/sec`). Lowering `TMDB_MIN_VOTE_COUNT` or broadening the year bounds increases both catalogue size and ingestion time. Movie posters (`w342`) and backdrops (`w1280`) are loaded directly from TMDB's image CDN (`https://image.tmdb.org/t/p/...`) and never re-hosted locally.
+
+### 3. Import & Link MovieLens Ratings
+
+```bash
+python scripts/import_movielens.py
+```
+
+Downloads `ml-latest-small` if missing, maps MovieLens `movieId` rows onto `tmdb_id` via `links.csv`, skips unmapped rows, and preserves all existing in-app user accounts and ratings.
+
+---
+
+## 🧠 Models & Evaluation
+
+### Train All Models
+
+```bash
 python -m src.models
+```
 
-# Run evaluation benchmark on the 80/20 test split (saves data/results.csv)
+Trains and saves five serialized artifacts to `models/`:
+- `user_cf.joblib` (`UserBasedCF`)
+- `item_cf.joblib` (`ItemBasedCF`)
+- `svd.joblib` (`SVDRecommender`)
+- `content.joblib` (`ContentBasedRecommender` — TF-IDF over title, genres, director, cast, keywords, and overview)
+- `hybrid.joblib` (`HybridRecommender` — `alpha * CF + (1 - alpha) * Content` with `HYBRID_ALPHA = 0.65` for movies with `>= 5` ratings, falling back to pure content similarity for cold-start/recent releases)
+
+### Offline Evaluation
+
+```bash
 python -m src.evaluate
 ```
 
-### 5. Launch the Streamlit Web Application
+Evaluation in `data/results.csv` runs on the held-out 20% test split across **movies that have ratings** (`RELEVANCE_THRESHOLD = 4.0`):
+
+| Model | RMSE | MAE | Precision@5 | Recall@5 | Precision@10 | Recall@10 | Precision@20 | Recall@20 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **User-Based CF** | 0.9278 | 0.7253 | 0.7190 | 0.5316 | 0.5964 | 0.7324 | 0.4369 | 0.8883 |
+| **SVD** | 0.9335 | 0.7361 | 0.7045 | 0.5227 | 0.5869 | 0.7265 | 0.4342 | 0.8863 |
+| **Hybrid (CF + Content)** | 0.9609 | 0.7631 | 0.7085 | 0.5213 | 0.5888 | 0.7282 | 0.4346 | 0.8862 |
+| **Item-Based CF** | 0.9816 | 0.7713 | 0.7016 | 0.5185 | 0.5876 | 0.7268 | 0.4355 | 0.8870 |
+| **Content-Based** | 1.1518 | 0.9089 | 0.5794 | 0.4592 | 0.4941 | 0.6645 | 0.3835 | 0.8398 |
+
+---
+
+## 💬 Reviews Backend (`src/db.py`)
+
+- **Schema**: `reviews` (`review_id`, `user_id`, `movie_id`, `rating`, `title`, `body`, `contains_spoilers`, `watched_on`, `created_at`, `updated_at`, `UNIQUE(user_id, movie_id)`) and `review_likes` (`user_id`, `review_id` composite PK).
+- **Validation & Sync**: Accepts ratings from `0.5` to `5.0`, optional title up to 80 chars, and review body from 10 to 2000 chars. `add_or_update_review()` automatically upserts the rating into `ratings` so recommendations reflect new reviews immediately.
+- **Helpful Likes**: `toggle_review_like()` blocks authors from liking their own reviews.
+
+---
+
+## ▶️ Run App & Tests
+
+Start the Streamlit web app:
+
 ```bash
 streamlit run app/main.py
 ```
-Open your browser at `http://localhost:8501`.
 
----
+Open `http://localhost:8501` in your browser.
 
-## 📊 Offline Evaluation Benchmark Results
+Run the full unit test suite (31 tests across 6 modules):
 
-Evaluated on the held-out 20% test split (19,548 ratings across 932 users) with relevance threshold $r \ge 4.0$:
-
-| Model | Rating RMSE ↓ | Rating MAE ↓ | Precision@5 ↑ | Recall@5 ↑ | Precision@10 ↑ | Recall@10 ↑ | Precision@20 ↑ | Recall@20 ↑ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **User-Based CF** | **0.9278** | **0.7253** | **0.7190** | **0.5316** | **0.5964** | **0.7324** | **0.4369** | **0.8883** |
-| **SVD Matrix Factorization** | 0.9335 | 0.7361 | 0.7045 | 0.5227 | 0.5869 | 0.7265 | 0.4342 | 0.8863 |
-| **Item-Based CF** | 0.9816 | 0.7713 | 0.7016 | 0.5185 | 0.5876 | 0.7268 | 0.4355 | 0.8870 |
-
-### Model Analysis & Trade-offs
-1. **User-Based CF**:
-   - Best overall RMSE (0.9278) and highest Precision@5 (71.9%) on MovieLens 100K due to high user overlap.
-   - *Limitation*: Higher computational complexity $O(|U|^2)$ that does not scale well to millions of users without approximate nearest neighbor indexing.
-2. **SVD Matrix Factorization**:
-   - Near-optimal RMSE (0.9335) with extremely fast $O(k)$ inference latency (< 5 ms per query).
-   - Handles matrix sparsity exceptionally well through low-rank latent factor representation.
-3. **Item-Based CF**:
-   - Highly stable item-item similarity matrix that can be precomputed and cached offline.
-   - Ideal for large-scale production catalogs where the number of items is much smaller than the number of users.
-
----
-
-## 🌟 Key Features & User Experience
-
-### 1. New User Onboarding & Cold Start Fallback
-- New users with $< 5$ ratings are automatically guided through an onboarding flow to rate 5–10 diverse, popular movies.
-- If a user has $< 5$ ratings, the system provides a robust **Bayesian Weighted Rating (IMDb formula)** fallback:
-  $$WR = \left(\frac{v}{v+m}\right) R + \left(\frac{m}{v+m}\right) C$$
-  guaranteeing that new users always receive quality recommendations without crashes.
-
-### 2. Catalog Browser
-- Live search by movie title, genre multi-select, and release year range slider.
-- Real-time rating widget allowing users to rate movies (1.0 to 5.0 stars) with immediate SQLite persistence.
-
-### 3. My Ratings Management
-- Complete rating history with statistics and a distribution bar chart.
-- Inline rating update (edit) and delete capabilities.
-
-### 4. Interactive Recommendation Hub
-- Switch between **SVD**, **Item-Based CF**, and **User-Based CF** on the fly.
-- Configurable Top-N slider (5 to 30) and optional genre filtering.
-- Guaranteed exclusion: **movies already rated by the user are never recommended**.
-- One-click rate-in-place widget right on recommendation cards.
-
-### 5. Instant Demo Login
-- Convenient login selector with pre-seeded MovieLens users (e.g. `user_1` to `user_943`, password: `movielens`) for instant demonstration.
-
----
-
-## 🧪 Running Unit Tests
-
-Run the full pytest suite:
 ```bash
-pytest -v tests/
-```
-Output:
-```
-tests/test_data_prep.py ........                                         [ 36%]
-tests/test_db.py ....                                                    [ 54%]
-tests/test_models.py .....                                               [ 77%]
-tests/test_recommender.py .....                                          [100%]
-
-============================= 22 passed in 4.51s ==============================
+pytest
 ```
 
 ---
 
-## 📓 Running Jupyter Notebooks
+## ⚖️ TMDB Attribution
 
-Launch Jupyter to explore the analyses:
-```bash
-jupyter notebook
-```
-- Open `notebooks/01_eda.ipynb` for dataset exploration and sparsity visualizations.
-- Open `notebooks/02_models.ipynb` for similarity matrix inspection.
-- Open `notebooks/03_evaluation.ipynb` for evaluation benchmarking and charts.
+This product uses the TMDB API but is not endorsed or certified by TMDB.

@@ -1,10 +1,10 @@
 """
 Recommender Service module (src/recommender.py).
 Provides Top-N recommendation pipeline with:
-- Model selection: User-Based CF, Item-Based CF, SVD.
+- Model selection: Hybrid (default), Content-Based, SVD, User-Based CF, Item-Based CF.
 - Exclusion of already rated movies.
 - Cold-start handling: Bayesian weighted rating (IMDb formula) fallback for users with < 5 ratings.
-- Genre filtering and robust error handling for edge cases.
+- Genre filtering, recent release boosting (2024-2026), and robust metadata enrichment.
 """
 
 from pathlib import Path
@@ -13,7 +13,14 @@ import pandas as pd
 import numpy as np
 
 from src import config, db
-from src.models import BaseRecommender, UserBasedCF, ItemBasedCF, SVDRecommender
+from src.models import (
+    BaseRecommender,
+    UserBasedCF,
+    ItemBasedCF,
+    SVDRecommender,
+    ContentBasedRecommender,
+    HybridRecommender
+)
 
 class RecommenderService:
     """Service orchestrating Top-N recommendations, cold-start fallback, and database integration."""
@@ -33,9 +40,11 @@ class RecommenderService:
     def _load_models(self) -> None:
         """Loads available trained models from disk."""
         model_files = {
+            "hybrid": "hybrid.joblib",
             "svd": "svd.joblib",
             "item_based": "item_cf.joblib",
-            "user_based": "user_cf.joblib"
+            "user_based": "user_cf.joblib",
+            "content": "content.joblib"
         }
         for key, fname in model_files.items():
             path = self.models_dir / fname
@@ -55,18 +64,13 @@ class RecommenderService:
         """
         Calculates Bayesian Weighted Rating (IMDb formula):
         WR = (v / (v + m)) * R + (m / (v + m)) * C
-        where:
-        - v = vote count for movie
-        - m = minimum votes threshold
-        - R = average rating of movie
-        - C = global mean rating across all movies
         """
         exclude_set = exclude_movie_ids or set()
         
-        # Query movies with their rating counts and averages
         conn = db.get_connection(self.db_path)
         query = """
-            SELECT m.movie_id, m.title, m.genres, m.release_year,
+            SELECT m.movie_id, m.title, m.genres, m.release_year, m.poster_url,
+                   m.poster_path, m.backdrop_path, m.overview, m.runtime,
                    AVG(r.rating) as avg_rating,
                    COUNT(r.rating) as rating_count
             FROM movies m
@@ -77,8 +81,9 @@ class RecommenderService:
         df = pd.read_sql_query(query, conn)
         conn.close()
 
+        cols = ["movie_id", "title", "genres", "release_year", "predicted_rating", "poster_url", "poster_path", "backdrop_path", "overview", "runtime"]
         if df.empty:
-            return pd.DataFrame(columns=["movie_id", "title", "genres", "release_year", "predicted_rating"])
+            return pd.DataFrame(columns=cols)
 
         # Exclude movies
         if exclude_set:
@@ -89,7 +94,7 @@ class RecommenderService:
             df = df[df["genres"].str.contains(genre.strip(), case=False, na=False)]
 
         if df.empty:
-            return pd.DataFrame(columns=["movie_id", "title", "genres", "release_year", "predicted_rating"])
+            return pd.DataFrame(columns=cols)
 
         # Calculate Bayesian components
         C = df["avg_rating"].mean()
@@ -100,14 +105,19 @@ class RecommenderService:
         df["predicted_rating"] = df["weighted_rating"].round(2)
 
         df = df.sort_values("weighted_rating", ascending=False).head(n)
-        return df[["movie_id", "title", "genres", "release_year", "predicted_rating"]].reset_index(drop=True)
+        avail_cols = [c for c in cols if c in df.columns]
+        return df[avail_cols].reset_index(drop=True)
 
     def get_recommendations(
         self,
         user_id: int,
-        model_name: str = "svd",
+        model_name: str = "hybrid",
         n: int = config.DEFAULT_TOP_N,
-        genre: Optional[str] = None
+        genre: Optional[str] = None,
+        boost_recent: bool = False,
+        boost_factor: float = 1.25,
+        recent_year_threshold: int = 2024,
+        genre_filter: Optional[str] = None
     ) -> Tuple[pd.DataFrame, bool, str]:
         """
         Returns Top-N recommendations for user_id.
@@ -116,14 +126,21 @@ class RecommenderService:
             Tuple[pd.DataFrame, bool, str]:
             (recommendations_df, is_fallback, status_message)
         """
+        genre = genre or genre_filter
         # Validate model selection
         model_key = model_name.lower().replace("-", "_").replace(" ", "_")
-        if "user" in model_key:
+        if "hybrid" in model_key:
+            model_key = "hybrid"
+        elif "content" in model_key:
+            model_key = "content"
+        elif "user" in model_key:
             model_key = "user_based"
         elif "item" in model_key:
             model_key = "item_based"
-        else:
+        elif "svd" in model_key:
             model_key = "svd"
+        else:
+            model_key = "hybrid"
 
         # Check user's ratings in SQLite (most up to date)
         user_ratings_df = db.get_user_ratings(user_id, self.db_path)
@@ -145,7 +162,11 @@ class RecommenderService:
 
         # Candidate movies from database
         conn = db.get_connection(self.db_path)
-        candidate_query = "SELECT movie_id, title, genres, release_year FROM movies;"
+        candidate_query = """
+            SELECT movie_id, title, genres, release_year, poster_url,
+                   poster_path, backdrop_path, overview, runtime
+            FROM movies;
+        """
         all_movies_df = pd.read_sql_query(candidate_query, conn)
         conn.close()
 
@@ -162,10 +183,13 @@ class RecommenderService:
         if candidates_df.empty:
             return pd.DataFrame(), False, "No unseen movies match the criteria."
 
-        # Fetch model
+        # Fetch model, with fallback to SVD or popular if selected model isn't found
         model = self.models.get(model_key)
         if model is None:
-            # Fallback if model file is missing
+            # Try SVD as fallback if hybrid not trained yet
+            model = self.models.get("svd")
+
+        if model is None:
             msg = f"Model '{model_name}' not loaded. Falling back to Bayesian weighted ranking."
             recs_df = self.get_bayesian_popular_movies(
                 n=n,
@@ -183,8 +207,13 @@ class RecommenderService:
 
         # Predict ratings for candidate movies
         predictions = []
-        for mid in candidates_df["movie_id"].values:
-            pred_score = model.predict(user_id, int(mid))
+        for _, row in candidates_df.iterrows():
+            mid = int(row["movie_id"])
+            pred_score = model.predict(user_id, mid)
+            if boost_recent:
+                yr = int(row["release_year"]) if pd.notnull(row["release_year"]) else 0
+                if yr >= recent_year_threshold:
+                    pred_score = min(5.0, pred_score * boost_factor)
             predictions.append(round(pred_score, 2))
 
         candidates_df = candidates_df.copy()
@@ -193,5 +222,7 @@ class RecommenderService:
         # Sort descending by predicted rating
         recs_df = candidates_df.sort_values("predicted_rating", ascending=False).head(n).reset_index(drop=True)
         
+        cols = ["movie_id", "title", "genres", "release_year", "predicted_rating", "poster_url", "poster_path", "backdrop_path", "overview", "runtime"]
+        avail_cols = [c for c in cols if c in recs_df.columns]
         msg = f"Generated top-{len(recs_df)} recommendations using {model.name}."
-        return recs_df[["movie_id", "title", "genres", "release_year", "predicted_rating"]], False, msg
+        return recs_df[avail_cols], False, msg

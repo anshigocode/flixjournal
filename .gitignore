@@ -20,3 +20,27 @@ htmlcov/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Environment variables & secrets
+.env
+*.env
+
+# Database & runtime files
+data/app.db
+*.db
+*.sqlite
+*.sqlite3
+
+# Raw external datasets (downloadable via script)
+data/ml-100k/
+
+# Trained model artifacts (re-trainable via python -m src.train)
+models/*.joblib
+models/*.pkl
+!models/.gitkeep
+
+# Temporary scripts & checkpoints
+make_posters.py
+data/tmdb_checkpoint*.json
+data/ml-latest-small/
+data/ml-latest-small.zip
